@@ -13,11 +13,10 @@ import httpx
 from openai import APIStatusError
 
 from app import make_server
-from prospects import OPENROUTER, openrouter_client, prepare_input, rank_prospects, read_connections
+from prospects import BATCH_SIZE, OPENROUTER, openrouter_client, prepare_input, read_connections, score_prospects, score_total
 
-RESULT = {"ranking": [1]}
-VALUE = {"thesis": "Seed funding for recycled ceramics", "prospects": [
-    {"id": 1, "company": "Example Ceramics", "position": "Research Lead"}]}
+SEARCH = "ai for healthcare"
+SUMMARY = {"current_role": "Analyst", "earlier_roles": [], "skills": [], "education": [], "evidence": ["Listed role only"]}
 
 
 def sample(path, *, count=1):
@@ -30,7 +29,7 @@ def sample(path, *, count=1):
                                     f"Company {i}", "Analyst", "1 Jan 2000"] for i in range(1, count))
 
 
-def completion(result=RESULT):
+def completion(result):
     body = {"id": "test", "object": "chat.completion", "created": 0, "model": "fixture-model",
             "choices": [{"index": 0, "finish_reason": "stop",
                          "message": {"role": "assistant", "content": json.dumps(result)}}],
@@ -39,38 +38,111 @@ def completion(result=RESULT):
                           stream=httpx.ByteStream(json.dumps(body).encode()))
 
 
+def alignment_for(company):
+    if company == "Example Ceramics":
+        return 5
+    match = re.search(r"(\d+)$", company)
+    return int(match.group(1)) % 5 if match else 1
+
+
+def response_for(request, *, invalid=False):
+    sent = json.loads(request.content)
+    system = sent["messages"][0]["content"]
+    user = json.loads(sent["messages"][1]["content"])
+    if system.startswith("Summarize"):
+        return completion({**SUMMARY, "current_role": user.get("company") or user.get("position") or "Analyst"})
+    if invalid:
+        return completion({"alignment": 9, "evidence": 3, "ability": 2, "because": "Not a valid mark."})
+    company = user["summary"]["current_role"]
+    return completion({"alignment": alignment_for(company), "evidence": 3, "ability": 2,
+                       "because": "The summary lists a role related to the search term."})
+
+
 class ProspectWorkflowTest(unittest.IsolatedAsyncioTestCase):
-    def test_csv_to_minimal_payload(self):
+    def test_score_total_uses_the_rubric_weights(self):
+        self.assertEqual(score_total(5, 5, 5), 100)
+        self.assertEqual(score_total(5, 3, 2), 76)
+        self.assertEqual(score_total(0, 0, 0), 0)
+
+    def test_csv_profile_keeps_contact_fields_local_and_attaches_only_the_matching_owner(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "Connections.csv"
-            sample(path)
+            directory = Path(directory)
+            path = directory / "Connections.csv"
+            sample(path, count=2)
+            (directory / "Profile.csv").write_text(
+                "First Name,Last Name,Headline,Summary\n"
+                "Example,Person,Health AI lead,Builds diagnostic models. See https://example.invalid/about\n",
+                encoding="utf-8")
+            (directory / "Positions.csv").write_text(
+                "Company Name,Title,Description\nMayo Clinic,Research Lead,Clinical models\n", encoding="utf-8")
+            (directory / "Education.csv").write_text(
+                "School Name,Degree Name,Notes\nExample University,MS,Health informatics\n", encoding="utf-8")
+            (directory / "Skills.csv").write_text("Name\nMachine learning\n", encoding="utf-8")
+            (directory / "Certifications.csv").write_text(
+                "Name,Url,Authority\nHealth AI certificate,https://example.invalid/cert,Example Board\n",
+                encoding="utf-8")
             rows = read_connections(path)
-        self.assertEqual(rows, [{"name": "Example Person", "company": "Example Ceramics", "position": "Research Lead"}])
-        self.assertEqual(prepare_input(VALUE["thesis"], rows), VALUE)
+        self.assertEqual(rows[0]["profile"]["about"], "Builds diagnostic models. See")
+        self.assertEqual(rows[0]["profile"]["positions"][0]["company"], "Mayo Clinic")
+        self.assertEqual(rows[0]["profile"]["skills"], ["Machine learning"])
+        self.assertEqual(rows[0]["profile"]["education"][0]["degree"], "MS")
+        self.assertEqual(rows[0]["profile"]["certifications"][0]["authority"], "Example Board")
+        self.assertEqual(rows[1]["profile"]["positions"], [])
+        self.assertNotIn("example.invalid", json.dumps(rows))
+        payload = prepare_input(SEARCH, rows[:1])
+        self.assertNotIn("Example Person", json.dumps(payload))
+        self.assertNotIn("@", json.dumps(payload))
+        self.assertEqual(payload["thesis"], SEARCH)
         for unsafe in ("Private at a@b.invalid", "See https://example.invalid", "See example.invalid/path"):
             with self.assertRaises(ValueError):
-                prepare_input(unsafe, rows)
-            with self.assertRaises(ValueError):
-                prepare_input(VALUE["thesis"], [{**rows[0], "company": unsafe}])
+                prepare_input(unsafe, rows[:1])
 
-    async def test_model_order_is_retained_and_duplicate_ids_are_rejected(self):
-        value = {**VALUE, "prospects": [*VALUE["prospects"], {"id": 2, "company": "Second Example", "position": "Analyst"}]}
-        first, second = 1, 2
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", AsyncMock(side_effect=[
-                completion({"ranking": [second, first]}), completion({"ranking": [first, first]})])):
+    async def test_two_calls_score_and_sort_by_recomputed_total(self):
+        requests = []
+
+        async def dispatch(_, request):
+            requests.append(request)
+            return response_for(request)
+
+        profiles = [
+            {"id": 1, "profile": {"company": "Example Ceramics", "position": "Research Lead"}},
+            {"id": 2, "profile": {"company": "Company 4", "position": "Analyst"}},
+        ]
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", dispatch):
             async with openrouter_client("synthetic-customer") as client:
-                self.assertEqual(await rank_prospects(value, client=client, model="fixture-model"),
-                                 {"ranking": [second, first]})
-                with self.assertRaises(ValueError):
-                    await rank_prospects(value, client=client, model="fixture-model")
+                result = await score_prospects({"thesis": SEARCH, "prospects": profiles},
+                                                client=client, model="fixture-model", openrouter=True)
+        self.assertEqual([item["id"] for item in result["scores"]], [1, 2])
+        self.assertEqual(result["scores"][0]["score"], 76)
+        self.assertEqual(result["scores"][0]["alignment"], 5)
+        self.assertEqual(len(requests), 4)
+        first, second = (json.loads(request.content) for request in requests[:2])
+        self.assertTrue(first["messages"][0]["content"].startswith("Summarize"))
+        self.assertNotIn("ai for healthcare", first["messages"][1]["content"])
+        self.assertIn("search_term", second["messages"][1]["content"])
+        self.assertNotIn("Example Person", first["messages"][1]["content"])
+        self.assertFalse(first["provider"]["allow_fallbacks"])
 
-    async def test_openrouter_failed_request_does_not_retry(self):
-        request = AsyncMock(return_value=httpx.Response(503, stream=httpx.ByteStream(b"unavailable")))
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", request):
+    async def test_invalid_mark_and_failed_request_do_not_retry(self):
+        invalid = []
+
+        async def dispatch(_, request):
+            invalid.append(request)
+            return response_for(request, invalid=len(invalid) == 2)
+
+        failed = AsyncMock(return_value=httpx.Response(503, stream=httpx.ByteStream(b"unavailable")))
+        profile = {"thesis": SEARCH, "prospects": [
+            {"id": 1, "profile": {"company": "Example Ceramics", "position": "Research Lead"}}]}
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", dispatch):
+            async with openrouter_client("synthetic-customer") as client:
+                with self.assertRaises(ValueError):
+                    await score_prospects(profile, client=client, model="fixture-model")
+        self.assertEqual(len(invalid), 2)
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", failed):
             async with openrouter_client("synthetic-customer") as client:
                 with self.assertRaises(APIStatusError):
-                    await rank_prospects(VALUE, client=client, model="fixture-model", openrouter=True)
-        request.assert_awaited_once()
+                    await score_prospects(profile, client=client, model="fixture-model", openrouter=True)
+        failed.assert_awaited_once()
 
 
 @contextmanager
@@ -113,97 +185,62 @@ class ProspectLocalUiTest(unittest.TestCase):
 
     def test_go_retries_same_rows_after_failure_then_advances_and_survives_restart(self):
         requests = []
+        invalid = True
 
         async def dispatch(_, request):
             requests.append(request)
-            return completion({"ranking": {
-                1: [40, 2, 2, 5, 8],  # Duplicate IDs: no usable top five.
-                2: [40, 1, 2, 5, 8],
-                3: [3, 1, 2],
-            }[len(requests)]})
+            if invalid and len(requests) == 2:
+                return response_for(request, invalid=True)
+            return response_for(request)
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"OR_API_KEY": "synthetic"}, clear=True), \
                 patch.object(httpx.AsyncHTTPTransport, "handle_async_request", dispatch):
             path = Path(directory) / "Connections.csv"
             state = Path(directory) / "progress.json"
-            sample(path, count=43)
+            sample(path, count=BATCH_SIZE + 2)
             with local_ui(path, "fixture-model", state) as (client, post):
                 page = post("import", approve="yes")
-                self.assertIn("next 40", page)
-                self.assertIn("Evaluating sends", page)
+                self.assertIn(f"next {BATCH_SIZE}", page)
+                self.assertIn("two requests", page)
                 self.assertIn("may be charged", page)
-                self.assertNotIn("Preview", page)
                 self.assertNotIn("Example Person", page)
                 page = post("go", thesis="Private user@example.invalid")
                 self.assertIn("Nothing sent", page)
                 self.assertEqual(requests, [])
-                page = post("go", thesis=VALUE["thesis"])
+                page = post("go", thesis=SEARCH)
                 self.assertIn("Batch not advanced", page)
-                self.assertIn("43 remaining · 0 evaluated", page)
+                self.assertIn(f"{BATCH_SIZE + 2} remaining · 0 evaluated", page)
                 self.assertFalse(state.exists())
                 nonce = re.search(r'name="nonce" value="([^"]+)"', page)[1]
-                page = post("go", thesis=VALUE["thesis"], nonce=nonce)
-                post("go", thesis=VALUE["thesis"], nonce=nonce, status=403)
-                self.assertIn("3 remaining · 40 evaluated", page)
-                self.assertIn("Top 5 of 40 evaluated", page)
-                self.assertEqual(page.count('id="go"'), 1)
-                self.assertNotIn("<details", page)
-                self.assertEqual(page.count('class="result"'), 5)
-                self.assertLess(page.index("#1 Synthetic 39 Person"), page.index("#2 Example Person"))
-                for absent in ("Synthetic 3 Person", "Synthetic 40 Person", "example.invalid", "draft", "score"):
-                    self.assertNotIn(absent, page)
-                post("review", row="2", decision="keep", status=400)  # Not a ranked row.
-                page = post("review", row="39", decision="keep")
-                self.assertIn("Kept", page)
-                self.assertNotIn('#1 Synthetic 39 Person', page)
-                self.assertIn('4 left to review', page)
-                page = post('review', row='0', decision='pass')
-                self.assertNotIn('#2 Example Person', page)
-                self.assertIn('3 left to review', page)
-                self.assertIn('Evaluate next 3', page)
+                page = post("go", thesis=SEARCH, nonce=nonce)
+                post("go", thesis=SEARCH, nonce=nonce, status=403)
+                self.assertIn(f"2 remaining · {BATCH_SIZE} evaluated", page)
+                self.assertLess(page.index("76 · Example Person"), page.index("66 · Synthetic 4 Person"))
+                self.assertIn("Alignment 5 · Evidence 3 · Ability 2", page)
+                self.assertEqual(page.count('class="result"'), BATCH_SIZE)
+                invalid = False
+                post("review", row="2", decision="keep")
+                page = post("review", row="0", decision="pass")
+                self.assertIn("Passed", page)
+                self.assertNotIn("76 · Example Person", page.split('id="active-review"')[1].split('id="evaluated-picks"')[0])
+                self.assertIn(f"{BATCH_SIZE - 2} left to review", page)
                 self.assertNotIn("Synthetic", state.read_text())
             with local_ui(path, state_path=state) as (_, post):
                 page = post("import", approve="yes")
-                self.assertIn("Kept", page)
+                self.assertIn("Passed", page)
                 self.assertNotIn('id="go"', page)
-                post("go", thesis=VALUE["thesis"], status=400)
-            with local_ui(path, "fixture-model", state) as (client, post):
-                self.assertNotIn("Synthetic 39 Person", client.get("/").text)
+                post("go", thesis=SEARCH, status=400)
+            with local_ui(path, "fixture-model", state) as (_, post):
                 page = post("import", approve="yes")
-                self.assertIn("3 remaining · 40 evaluated", page)
-                self.assertIn("Kept", page)
-                page = post("go", thesis=VALUE["thesis"])
-                self.assertIn("0 remaining · 43 evaluated", page)
+                self.assertIn("2 remaining", page)
+                page = post("go", thesis=SEARCH)
+                self.assertIn("0 remaining", page)
                 self.assertIn("Queue complete", page)
-                self.assertEqual(page.count('class="result"'), 6)
-                self.assertLess(page.index("#1 Synthetic 42 Person"), page.index("#2 Synthetic 40 Person"))
-                self.assertIn("Top 3 of 3 evaluated", page)
                 self.assertNotIn('id="go"', page)
-                evaluated = page.split('id="evaluated-picks"')[1]
-                self.assertIn("Kept", evaluated)
-                self.assertIn("Passed", evaluated)
-                page = post("review", row="1", decision="keep")  # Pending pick from batch one.
-                self.assertIn("5 left to review", page)
-                self.assertNotIn("#3 Synthetic 1 Person", page)
-                page = post("review", row="39", decision="pass", from_list="yes")
-                self.assertRegex(page, r'id="pick-39"[^<]*<strong>Synthetic 39 Person</strong> <span class="badge">Passed')
-                post("go", thesis=VALUE["thesis"], status=400)
             sample(path, count=3)
             with local_ui(path, "fixture-model", state) as (_, post):
                 self.assertIn("Could not load matching progress", post("import", approve="yes"))
-                post("go", thesis=VALUE["thesis"], status=400)
-        self.assertEqual(len(requests), 3)
-        sent = [json.loads(request.content) for request in requests]
-        self.assertEqual(sent[0], sent[1])
-        for request, body in zip(requests, sent):
-            self.assertEqual(str(request.url), OPENROUTER + "/chat/completions")
-            self.assertEqual(request.headers["Authorization"], "Bearer synthetic")
-            self.assertFalse(body["provider"]["allow_fallbacks"])
-        payloads = [json.loads(body["messages"][1]["content"]) for body in sent]
-        self.assertEqual(payloads[0], {"thesis": VALUE["thesis"], "prospects": [
-            *VALUE["prospects"], *({"id": i + 1, "company": f"Company {i}", "position": "Analyst"}
-                                   for i in range(1, 40)),
-        ]})
-        self.assertEqual(payloads[-1], {"thesis": VALUE["thesis"], "prospects": [
-            {"id": i + 1, "company": f"Company {40 + i}", "position": "Analyst"} for i in range(3)
-        ]})
+        summaries = [json.loads(json.loads(request.content)["messages"][1]["content"])
+                     for request in requests if json.loads(request.content)["messages"][0]["content"].startswith("Summarize")]
+        self.assertEqual(summaries[0], summaries[1])
+        self.assertNotIn("name", json.dumps(summaries[0]))

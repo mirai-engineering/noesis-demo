@@ -16,7 +16,7 @@ from urllib.parse import parse_qs
 
 from openai import OpenAIError
 
-from prospects import BATCH_SIZE, DEFAULT_CSV, TOP_COUNT, openrouter_client, prepare_input, rank_prospects, read_connections
+from prospects import BATCH_SIZE, DEFAULT_CSV, openrouter_client, prepare_input, score_prospects, score_total, read_connections
 
 DECISIONS = {"keep": "Kept", "pass": "Passed", "pending": "Not reviewed"}
 
@@ -48,11 +48,17 @@ def load_progress(path, connections):
         start = i * BATCH_SIZE
         end = min(start + BATCH_SIZE, len(connections))
         picks = batch["picks"]
+        expected = list(range(start, end))
         if (start >= end or batch["end"] != end or not isinstance(batch["thesis"], str)
-                or len(picks) != min(TOP_COUNT, end - start)
-                or any(type(pick["row"]) is not int or not start <= pick["row"] < end
-                       or pick["decision"] not in DECISIONS for pick in picks)
-                or len({pick["row"] for pick in picks}) != len(picks)):
+                or len(picks) != end - start
+                or any(type(pick["row"]) is not int or pick["decision"] not in DECISIONS
+                       or type(pick["alignment"]) is not int or type(pick["evidence"]) is not int
+                       or type(pick["ability"]) is not int or not isinstance(pick["because"], str)
+                       or not 0 <= pick["alignment"] <= 5 or not 0 <= pick["evidence"] <= 5
+                       or not 0 <= pick["ability"] <= 5 or not 1 <= len(pick["because"]) <= 400
+                       or pick["score"] != score_total(pick["alignment"], pick["evidence"], pick["ability"])
+                       for pick in picks)
+                or sorted(pick["row"] for pick in picks) != expected):
             raise ValueError("Invalid saved batch.")
     return progress
 
@@ -76,7 +82,7 @@ async def infer(payload, *, model):
     if not key:
         raise ValueError("Export OR_API_KEY in your shell before launch; no .env file is loaded by the app.")
     async with openrouter_client(key) as client:
-        return await rank_prospects(payload, client=client, model=model, openrouter=True)
+        return await score_prospects(payload, client=client, model=model, openrouter=True)
 
 
 def make_server(*, port, path, model=None, state_path=None):
@@ -138,17 +144,19 @@ def make_server(*, port, path, model=None, state_path=None):
             if model and remaining:
                 count = min(BATCH_SIZE, remaining)
                 label = "Evaluate next" if batches else "Evaluate first"
-                parts.append(form('go', '<label class="field">Funding thesis '
+                parts.append(form('go', '<label class="field">Search term '
                                   f'<input type="text" name="thesis" maxlength="800" required value="{text(thesis)}"></label>'
-                                  f'<p id="go-disclosure" class="muted">Evaluating sends the thesis and the next {count} '
-                                  ' company/title pairs with batch-local IDs to OpenRouter and its serving provider '
-                                  f'(<strong>{text(model)}</strong>). Your OpenRouter account may be charged even if '
-                                  'the ranking fails. Names, emails and profile URLs stay local; don’t include them '
-                                  'in the thesis. Company and title can still identify people.</p>'
+                                  f'<p id="go-disclosure" class="muted">Evaluating sends two requests per person for the next {count} '
+                                  'profiles to OpenRouter and its serving provider '
+                                  f'(<strong>{text(model)}</strong>): a profile summary, then alignment, evidence, and '
+                                  'ability scores against the search term. Your OpenRouter account may be charged even if '
+                                  'scoring fails. Names, emails and profile URLs stay local. A connection export usually '
+                                  'contains only company and title; role history, education, and skills are included only '
+                                  'when this export has them for that person. Company and title can still identify people.</p>'
                                   f'<button class="primary" aria-describedby="go-disclosure">{label} {count}</button> '
                                   '<span id="inference-progress" role="status"></span>', form_id='go'))
             elif remaining:
-                parts.append('<p>Restart with <code>--model</code> to enable ranking.</p>')
+                parts.append('<p>Restart with <code>--model</code> to enable scoring.</p>')
             elif not connections:
                 parts.append('<p>No eligible connections in this export. A connection needs a company or title.</p>')
             else:
@@ -159,29 +167,33 @@ def make_server(*, port, path, model=None, state_path=None):
                 for i, rank, pick in pending:
                     batch = batches[i - 1]
                     row = connections[pick['row']]
-                    parts.append(f'<article class="result"><h3>#{rank} {text(row["name"] or "(no name)")}</h3>'
-                                 f'<p>{role_and_company(row)}</p><p class="muted">Batch {i} · '
-                                 f'Thesis: {text(batch["thesis"])}</p>' + review_buttons(pick) + '</article>')
+                    parts.append(f'<article class="result"><h3>#{rank} · {pick["score"]} {text(row["name"] or "(no name)")}</h3>'
+                                 f'<p>{role_and_company(row)}</p>'
+                                 f'<p>Alignment {pick["alignment"]} · Evidence {pick["evidence"]} · Ability {pick["ability"]}</p>'
+                                 f'<p>{text(pick["because"])}</p><p class="muted">Batch {i} · '
+                                 f'Search term: {text(batch["thesis"])}</p>' + review_buttons(pick) + '</article>')
             elif batches:
                 parts.append('<p>No picks left to review.</p>')
             else:
                 parts.append('<p>No picks to review yet.</p>')
             parts.append('</section><section id="evaluated-picks"><h2>Evaluated picks</h2>'
                          '<p class="review-jump"><a href="#active-review">Back to active review</a></p>'
-                         f'<p class="muted">Each batch evaluates up to {BATCH_SIZE} connections and returns '
-                         f'only its top {TOP_COUNT} picks. All shortlisted picks stay here.</p>')
+                         f'<p class="muted">Each batch scores up to {BATCH_SIZE} profiles. '
+                         'The score is 10×alignment + 6×evidence + 4×ability. Highest score first.</p>')
             if not batches:
                 parts.append('<p>No evaluated picks yet.</p>')
             for i in range(len(batches), 0, -1):
                 batch = batches[i - 1]
                 batch_count = batch["end"] - (batches[i - 2]["end"] if i > 1 else 0)
-                parts.append(f'<div class="panel"><h3>Batch {i} · Top {len(batch["picks"])} of {batch_count} '
-                             f'evaluated</h3><p class="muted">Thesis: {text(batch["thesis"])}</p><ol class="picks">')
+                parts.append(f'<div class="panel"><h3>Batch {i} · {len(batch["picks"])} of {batch_count} '
+                             f'scored</h3><p class="muted">Search term: {text(batch["thesis"])}</p><ol class="picks">')
                 for pick in batch['picks']:
                     row = connections[pick['row']]
-                    parts.append(f'<li id="pick-{pick["row"]}"><strong>{text(row["name"] or "(no name)")}</strong>'
+                    parts.append(f'<li id="pick-{pick["row"]}"><strong>{pick["score"]} · {text(row["name"] or "(no name)")}</strong>'
                                  f' <span class="badge">{DECISIONS[pick["decision"]]}</span>'
                                  f'<p>{role_and_company(row)}</p>'
+                                 f'<p>Alignment {pick["alignment"]} · Evidence {pick["evidence"]} · Ability {pick["ability"]}</p>'
+                                 f'<p>{text(pick["because"])}</p>'
                                  + (review_buttons(pick, from_list=True) if pick["decision"] != "pending" else '')
                                  + '</li>')
                 parts.append('</ol></div>')
@@ -270,20 +282,23 @@ def make_server(*, port, path, model=None, state_path=None):
                         detail = f'HTTP {status}' if isinstance(status, int) else type(exc).__name__
                         notice = f'OpenRouter request failed ({detail}). Batch not advanced. Check OpenRouter activity before retrying.'
                     except ValueError as exc:
-                        detail = ('The selected model did not complete the ranking.' if str(exc) == 'The model did not finish the ranking.'
-                                  else 'The selected model did not return a valid ranking.')
+                        detail = ('The selected model did not complete the scoring.' if str(exc) == 'The model did not finish the scoring.'
+                                  else 'The selected model did not return a valid score.')
                         notice = f'{detail} Batch not advanced. Check OpenRouter activity before retrying.'
                     except OSError:
                         notice = 'Could not reach OpenRouter. Batch not advanced. Check OpenRouter activity before retrying.'
                     else:
                         updated = {**progress, "batches": [*batches, {
                             "end": start + len(batch), "thesis": payload["thesis"],
-                            "picks": [{"row": start + i - 1, "decision": "pending"} for i in result["ranking"]],
+                            "picks": [{"row": start + item["id"] - 1, "decision": "pending",
+                                       "alignment": item["alignment"], "evidence": item["evidence"],
+                                       "ability": item["ability"], "score": item["score"], "because": item["because"]}
+                                      for item in result["scores"]],
                         }]}
                         try:
                             save_progress(state_path, updated)
                         except OSError:
-                            notice = ("Could not save the ranking locally. Batch not advanced. Check the progress "
+                            notice = ("Could not save the scores locally. Batch not advanced. Check the progress "
                                       "file location and any OpenRouter charge before retrying the same batch.")
                         else:
                             progress = updated

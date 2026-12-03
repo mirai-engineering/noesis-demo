@@ -13,7 +13,7 @@ document.addEventListener('submit', event => {
   if (event.target === go) {
     button.disabled = true;
     button.textContent = 'Evaluating…';
-    progress.textContent = 'Waiting for OpenRouter. This may take up to a minute.';
+    progress.textContent = 'Waiting for OpenRouter. Each person takes two requests.';
   }
 });
 
