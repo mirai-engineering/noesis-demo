@@ -1,0 +1,28 @@
+{
+  "name": "linkedin-prospects",
+  "version": "1.0.0",
+  "description": "Electron app that imports a LinkedIn Connections.csv with Python and scores company and title with two TypeScript OpenRouter calls.",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "tsc -p desktop/tsconfig.main.json && tsc -p desktop/tsconfig.ui.json && vite build desktop --outDir ../dist/ui --emptyOutDir --base=./",
+    "test": "tsc -p desktop/tsconfig.main.json && node --test test/workflow.test.cjs test/openrouter.test.cjs && python3 -m unittest test_import_csv.py -v"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "main": "dist/main/main.js",
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^45.6.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "private": true
+}

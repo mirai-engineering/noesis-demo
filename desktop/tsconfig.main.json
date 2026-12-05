@@ -1,0 +1,1 @@
+{"compilerOptions":{"target":"ES2022","module":"Node16","strict":true,"skipLibCheck":true,"outDir":"../dist/main","types":["node"]},"include":["main.ts","preload.ts","workflow.ts","contract.ts"]}
