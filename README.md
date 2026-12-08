@@ -6,9 +6,11 @@ Want to try [Noesis](https://noesisapp.io) but don't have an AI application read
 
 This repository is a small desktop app that scores sales leads with two language-model calls. It includes 500 fictional contacts, so you can run it without bringing your own data.
 
-Run it, see a batch of scores, then use Noesis to test whether other model combinations can produce a comparable ranking at a lower cost.
+The window below is that app. The sample file is loaded, and 10 of the 500 people have already been scored. The rubric says who should rank higher. **Score next 10** takes the next unscored leads and, for each one, makes two OpenRouter calls with the same model. The first call reads the company and the title. The second call waits for that analysis, then returns a score from 0 to 100 and a short reason. The name stays on your machine and is not part of either call.
 
-![Lead generator after scoring a batch, highest score first.](demo-image.png)
+![Lead generator with the rubric filled in and Score next 10.](demo-image.png)
+
+Run a batch, read the scores, then use Noesis to test whether other model combinations can produce a comparable ranking at a lower cost.
 
 ## What the application does
 
