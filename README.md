@@ -27,7 +27,7 @@ flowchart LR
   c1[Call 1] --> c2[Call 2] --> c3[Call 3] --> more["…"] --> c15[Call 15]
 ```
 
-If you came from Noesis, this pair is the workflow. Call 1 reads the company and the title. Call 2 reads that analysis plus your rubric and returns the score and the reason. Names never leave the machine.
+Call 1 reads the company and the title. Call 2 reads that analysis plus your rubric and returns the score and the reason. Names never leave the machine.
 
 ## Score a batch
 
