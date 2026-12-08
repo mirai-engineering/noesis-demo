@@ -2,6 +2,10 @@
 
 A desktop demo. You write a rubric, and the app scores 500 fictional leads against it. Each lead takes two model calls. The second call waits until the first one has returned an analysis.
 
+![Ten scored leads, highest score first.](demo-image.png)
+
+This is one finished batch. Ten of the 500 fictional leads are scored. The highest score is first. Each row shows the score, the person, the title and company, and the reason. Names appear only in this window.
+
 A production lead generator might chain about fifteen dependent calls and try many models. This demo has two calls and one model. Trying a different model means changing the app.
 
 ```mermaid
