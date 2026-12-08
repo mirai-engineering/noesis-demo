@@ -4,18 +4,18 @@ const OPENROUTER = 'https://openrouter.ai/api/v1';
 
 export function openRouterConfig() {
   const model = (process.env.OR_MODEL ?? '').trim();
-  const apiKey = (process.env.OR_API_KEY || process.env.OPENROUTER_API_KEY || '').trim();
+  const apiKey = (process.env.OR_API_KEY ?? process.env.OPENROUTER_API_KEY ?? '').trim();
   return {model, apiKey, enabled: Boolean(model && apiKey)};
 }
 
-function messages(system: string, input: object) {
+export function messages(system: string, input: object) {
   return [
     {role: 'system', content: system},
     {role: 'user', content: JSON.stringify(input)},
   ];
 }
 
-async function readChoice(response: Response) {
+export async function readChoice(response: Response) {
   if (!response.ok) throw new Error('OpenRouter did not finish the response.');
   let body: {choices?: {finish_reason?: string; message?: {content?: unknown}}[]};
   try { body = await response.json(); }

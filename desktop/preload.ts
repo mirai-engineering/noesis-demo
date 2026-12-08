@@ -3,7 +3,6 @@ import type {Desktop} from './contract';
 
 const api: Desktop = {
   status: () => ipcRenderer.invoke('status'),
-  importCsv: () => ipcRenderer.invoke('import-csv'),
-  evaluate: thesis => ipcRenderer.invoke('evaluate', thesis),
+  evaluate: rubric => ipcRenderer.invoke('evaluate', rubric),
 };
-contextBridge.exposeInMainWorld('prospects', api);
+contextBridge.exposeInMainWorld('leads', api);

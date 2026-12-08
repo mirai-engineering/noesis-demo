@@ -50,7 +50,7 @@ class ImportCsvTest(unittest.TestCase):
         db.close()
         bad = Path(tempfile.mkdtemp()) / "bad.csv"
         self.addCleanup(lambda: bad.unlink(missing_ok=True))
-        write_csv(bad, [["Not", "a", "linkedin", "export"]])
+        write_csv(bad, [["Not", "a", "leads", "file"]])
         db_path = completed.args[2]
         failed = subprocess.run(["python3", str(SCRIPT), db_path, str(bad)], capture_output=True, text=True)
         self.assertEqual(failed.returncode, 1)

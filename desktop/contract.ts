@@ -4,6 +4,5 @@ export type Snapshot = {total: number; evaluated: number; label: string; picks: 
 export type Result = {state: Snapshot} | {error: string};
 export interface Desktop {
   status(): Promise<Result>;
-  importCsv(): Promise<Result>;
-  evaluate(thesis: string): Promise<Result>;
+  evaluate(rubric: string): Promise<Result>;
 }

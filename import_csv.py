@@ -1,4 +1,4 @@
-"""Import a LinkedIn Connections.csv into the desktop app's SQLite database."""
+"""Import sample-leads.csv into the desktop app's SQLite database."""
 
 import csv
 import re
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS contacts (
     role TEXT NOT NULL,
     score INTEGER CHECK(score BETWEEN 0 AND 100),
     reason TEXT,
-    thesis TEXT,
+    rubric TEXT,
     model TEXT
 );
 """
@@ -36,21 +36,21 @@ def read_connections(path):
             if set(FIELDS) <= set(header):
                 break
         else:
-            raise ValueError("No LinkedIn Connections.csv header found.")
+            raise ValueError("No leads CSV header found.")
         indexes = [header.index(field) for field in FIELDS]
         connections = []
         for row in rows:
             if not row:
                 continue
             if len(row) != len(header):
-                raise ValueError("A LinkedIn export row does not match its header.")
+                raise ValueError("A leads CSV row does not match its header.")
             first, last, company, position = (row[index].strip() for index in indexes)
             company, position = scrub(company), scrub(position)
             if not company and not position:
                 continue
             connections.append((" ".join(part for part in (first, last) if part), company, position))
     if not connections:
-        raise ValueError("No eligible connections.")
+        raise ValueError("No eligible leads.")
     return connections
 
 

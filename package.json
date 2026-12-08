@@ -1,7 +1,8 @@
 {
-  "name": "linkedin-prospects",
+  "name": "lead-generator",
+  "productName": "Lead Generator",
   "version": "1.0.0",
-  "description": "Electron app that imports a LinkedIn Connections.csv with Python and scores company and title with two TypeScript OpenRouter calls.",
+  "description": "Electron app that scores sample leads against a rubric with two OpenRouter calls.",
   "scripts": {
     "start": "npm run build && electron .",
     "build": "tsc -p desktop/tsconfig.main.json && tsc -p desktop/tsconfig.ui.json && vite build desktop --outDir ../dist/ui --emptyOutDir --base=./",

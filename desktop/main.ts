@@ -1,18 +1,18 @@
 import {spawn} from 'node:child_process';
 import {app, BrowserWindow, dialog, ipcMain} from 'electron';
 import {existsSync} from 'node:fs';
-import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {openRouterConfig, scoreWithOpenRouter} from './openrouter';
-import {cleanSearchTerm} from './workflow';
+import {cleanRubric} from './workflow';
 import type {Contact, Pick, Result, Snapshot} from './contract';
 
 const envPath = join(app.getAppPath(), '.env');
 if (existsSync(envPath)) process.loadEnvFile(envPath);
 
 const {model, enabled} = openRouterConfig();
-const dbPath = () => join(app.getPath('userData'), 'prospects.sqlite');
+const sampleCsv = () => join(app.getAppPath(), 'sample-leads.csv');
+const dbPath = () => join(app.getPath('userData'), 'leads.sqlite');
 let db: DatabaseSync;
 let window: BrowserWindow;
 let busy = false;
@@ -21,7 +21,7 @@ function openDatabase() {
   const database = new DatabaseSync(dbPath());
   database.exec(`CREATE TABLE IF NOT EXISTS dataset (label TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, company TEXT NOT NULL,
-      role TEXT NOT NULL, score INTEGER CHECK(score BETWEEN 0 AND 100), reason TEXT, thesis TEXT, model TEXT);`);
+      role TEXT NOT NULL, score INTEGER CHECK(score BETWEEN 0 AND 100), reason TEXT, rubric TEXT, model TEXT);`);
   return database;
 }
 
@@ -70,35 +70,28 @@ function handle(channel: string, action: (input: unknown) => Promise<void>, fail
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
-else void app.whenReady().then(() => {
+else void app.whenReady().then(async () => {
   db = openDatabase();
+  const {total} = db.prepare('SELECT count(*) AS total FROM contacts').get() as {total: number};
+  if (!total) await importWithPython(sampleCsv());
   handle('status', async () => {}, 'Could not read local progress.');
-  handle('import-csv', async () => {
-    const selected = await dialog.showOpenDialog(window, {properties: ['openFile'], filters: [{name: 'CSV', extensions: ['csv']}]});
-    if (selected.canceled) return;
-    const [path] = selected.filePaths;
-    if ((await stat(path)).size > 20_000_000) throw new Error();
-    await importWithPython(path);
-  }, 'Could not import an eligible LinkedIn CSV (maximum 20 MB). Existing progress was not replaced.');
   handle('evaluate', async input => {
-    const searchTerm = cleanSearchTerm(input);
+    const rubric = cleanRubric(input);
     if (!enabled) throw new Error();
     const batch = db.prepare('SELECT id, company, role FROM contacts WHERE score IS NULL ORDER BY id LIMIT 10').all() as unknown as (Contact & {id: number})[];
     if (!batch.length) throw new Error();
-    const outcome = await scoreWithOpenRouter({
-      search_term: searchTerm,
-      prospects: batch.map(row => ({id: row.id, company: row.company, position: row.role})),
-    });
+    const prospects = batch.map(row => ({id: row.id, company: row.company, position: row.role}));
+    const outcome = await scoreWithOpenRouter({rubric, prospects});
     transaction(() => {
-      const update = db.prepare('UPDATE contacts SET score = ?, reason = ?, thesis = ?, model = ? WHERE id = ?');
-      for (const {score, reason, id} of outcome.scores) update.run(score, reason, searchTerm, model, id);
+      const update = db.prepare('UPDATE contacts SET score = ?, reason = ?, rubric = ?, model = ? WHERE id = ?');
+      for (const {score, reason, id} of outcome.scores) update.run(score, reason, rubric, model, id);
     });
-  }, 'Batch not saved. Check your network, model settings, and search term (no emails or links).');
+  }, 'Batch not saved. Check your network, model settings, and rubric (no emails or links).');
   window = new BrowserWindow({width: 1000, height: 760, webPreferences: {
     preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false,
   }});
   window.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
   window.webContents.on('will-navigate', event => event.preventDefault());
   return window.loadFile(join(__dirname, '../ui/index.html'));
-}).catch(() => { dialog.showErrorBox('LinkedIn Prospects', 'Could not open the app or its local database.'); app.quit(); });
+}).catch(() => { dialog.showErrorBox('Lead generator', 'Could not open the app, the sample leads, or the local database.'); app.quit(); });
 app.on('window-all-closed', () => app.quit());
