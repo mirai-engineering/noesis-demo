@@ -12,7 +12,7 @@ The window below shows how the app renders using `Electron`. Just upload the sam
 
 This example uses 2 LLM calls to highlight the value of Noesis: Even for this simple 2-step app, if you want to try 10 different models for each step, that means 2^10 possible combinations, and the cost-efficiency optimum for this app is hidden inside those combinations. Noesis finds that optimum efficiently.
 
-![Lead generator with the rubric filled in and Score next 10.](demo-image.png)
+![Lead generator with the rubric filled in and Score next 10.](lead-generator.png)
 
 Run a batch, read the scores, then use Noesis to test whether other model combinations can produce a comparable ranking at a lower cost.
 
