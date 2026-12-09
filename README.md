@@ -4,31 +4,17 @@
 
 Want to try [Noesis](https://noesisapp.io) but don't have an AI application ready to integrate? We built this one for you.
 
-This repository is a small desktop app that scores sales leads with two language-model calls. It includes 500 fictional contacts, so you can run it without bringing your own data.
+## TL;DR
 
-The window below is that app. The sample file is loaded, and 10 of the 500 people have already been scored. The rubric says who should rank higher. **Score next 10** takes the next unscored leads and, for each one, makes two OpenRouter calls with the same model. The first call reads the company and the title. The second call waits for that analysis, then returns a score from 0 to 100 and a short reason. The name stays on your machine and is not part of either call.
+This repository is a small desktop app that scores sales leads with two language-model calls, based on a custom rubric you define. It includes 500 fictional contacts, so you can run it without bringing your own data.
+
+The window below shows how the app renders using `Electron`. Just upload the sample data, and define in the rubric who should rank higher. The **Score next 10** button takes the next unscored leads and, for each one, makes two OpenRouter calls with the same model. The first call reads the company and the title. The second call waits for that analysis, then returns a score from 0 to 100 and a short reason. The name stays on your machine and is not part of either call.
+
+This example uses 2 LLM calls to highlight the value of Noesis: Even for this simple 2-step app, if you want to try 10 different models for each step, that means 2^10 possible combinations, and the cost-efficiency optimum for this app is hidden inside those combinations. Noesis finds that optimum efficiently.
 
 ![Lead generator with the rubric filled in and Score next 10.](demo-image.png)
 
 Run a batch, read the scores, then use Noesis to test whether other model combinations can produce a comparable ranking at a lower cost.
-
-## What the application does
-
-You have a list of professional contacts and a description of the customer you want. Reading every row by hand does not scale.
-
-Write that description in the rubric. The app scores each lead from 0 to 100 and gives a short reason. The highest score is listed first.
-
-The rubric is already filled in:
-
-> Score higher when the person currently buys, builds, or implements software. A matching title alone is not enough; the company should be a plausible customer.
-
-You can replace it. Two other examples:
-
-> Prioritize founders, CTOs, and engineering leaders at companies that build AI-powered software.
-
-> Look for people who buy, build, or implement software at healthcare companies.
-
-The model sees a company and a title. Names stay on your machine and are joined to the score only for the list you see.
 
 ## How it works
 
